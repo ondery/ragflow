@@ -17,6 +17,8 @@ import { cn } from '@/lib/utils';
 import { Paintbrush } from 'lucide-react';
 import { ChangeEvent, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useParams } from 'react-router';
+import { imageSelectionStillOnCanvas } from '../hooks/draft-session';
 
 export function CanvasBackgroundControl({
   setting,
@@ -26,6 +28,7 @@ export function CanvasBackgroundControl({
   onChange: (next: CanvasBackgroundSetting) => void | Promise<unknown>;
 }) {
   const { t } = useTranslation();
+  const { id } = useParams();
   const [imageError, setImageError] = useState(false);
 
   const chooseColor = useCallback(
@@ -43,12 +46,14 @@ export function CanvasBackgroundControl({
       if (!file) return;
       setImageError(false);
       let image: string;
+      const startedOn = id;
       try {
         image = await readCanvasBackgroundImage(file, setting.color);
       } catch {
         setImageError(true);
         return;
       }
+      if (!imageSelectionStillOnCanvas(startedOn)) return;
       try {
         await onChange({ mode: 'image', image, color: setting.color });
       } catch {
@@ -56,7 +61,7 @@ export function CanvasBackgroundControl({
         // not be reported as an oversized image.
       }
     },
-    [onChange, setting.color],
+    [id, onChange, setting.color],
   );
 
   return (

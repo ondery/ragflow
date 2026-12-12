@@ -86,12 +86,12 @@ export function applyCanvasBackground<
 
 type DraftCanvasBackgroundState = {
   settings: Record<string, CanvasBackgroundSetting>;
-  held: Record<string, true>;
+  held: Record<string, number>;
   setSetting: (
     agentId: string,
     setting: CanvasBackgroundSetting | null,
   ) => void;
-  hold: (agentId: string) => void;
+  hold: (agentId: string, attempt: number) => void;
   releaseHold: (agentId: string) => void;
 };
 
@@ -106,8 +106,8 @@ export const useDraftCanvasBackground = create<DraftCanvasBackgroundState>()(
         else delete settings[agentId];
         return { settings };
       }),
-    hold: (agentId) =>
-      set((state) => ({ held: { ...state.held, [agentId]: true } })),
+    hold: (agentId, attempt) =>
+      set((state) => ({ held: { ...state.held, [agentId]: attempt } })),
     releaseHold: (agentId) =>
       set((state) => {
         if (!state.held[agentId]) return {};

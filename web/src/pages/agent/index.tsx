@@ -43,11 +43,16 @@ import { PublishConfirmDialog } from './components/publish-confirm-dialog';
 import { ResourceTenantIdContext } from './context';
 import { GlobalParamSheet } from './gobal-variable-sheet';
 import { useBuildDslData } from './hooks/use-build-dsl';
+import {
+  overlayDraftFields,
+  rememberWidgetSettings,
+} from './hooks/draft-session';
 import { useCanvasChecklist } from './hooks/use-canvas-checklist';
 import { useHandleExportJsonFile } from './hooks/use-export-json';
 import { useIsPipeline } from './hooks/use-is-pipeline';
 import { useIsWebhookMode } from './hooks/use-is-webhook';
 import {
+  enqueueCanvasDraft,
   useSaveGraph,
   useSaveGraphBeforeOpeningDebugDrawer,
   useWatchAgentChange,
@@ -170,21 +175,25 @@ export default function Agent() {
 
   const handleSaveWidgetSettings = useCallback(
     async (widgetSettings: WidgetSettings) => {
-      if (!canEdit) return;
+      if (!canEdit || !id) return;
 
+      rememberWidgetSettings(id, widgetSettings);
       const dsl = buildDslData();
-
-      return saveAgent({
-        id: id!,
-        title: agentDetail.title,
-        dsl: {
-          ...dsl,
-          globals: {
-            ...dsl.globals,
-            [AgentWidgetSettingsGlobalKey]: widgetSettings,
-          },
+      const nextDsl = {
+        ...dsl,
+        globals: {
+          ...dsl.globals,
+          [AgentWidgetSettingsGlobalKey]: widgetSettings,
         },
-      });
+      };
+
+      return enqueueCanvasDraft(id, () =>
+        saveAgent({
+          id,
+          title: agentDetail.title,
+          dsl: overlayDraftFields(id, nextDsl),
+        }),
+      );
     },
     [agentDetail.title, buildDslData, canEdit, id, saveAgent],
   );

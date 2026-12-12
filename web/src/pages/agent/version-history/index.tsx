@@ -1,8 +1,5 @@
 import { AgentBackground } from '@/components/canvas/background';
-import {
-  canvasBackgroundFromDsl,
-  noteCanvasDraftRestored,
-} from '@/components/canvas/canvas-background';
+import { canvasBackgroundFromDsl } from '@/components/canvas/canvas-background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
@@ -32,7 +29,7 @@ import {
   useUpdateVersion,
 } from '@/hooks/use-agent-request';
 import { useAgentVersionPermissions } from '@/ee/pages/agent/use-agent-version-permissions';
-import { enqueueDraftSave } from '../hooks/use-save-graph';
+import { queueCanvasRestore } from '../hooks/restore-canvas-draft';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/utils/date';
 import { ConnectionMode, ReactFlow, ReactFlowProvider } from '@xyflow/react';
@@ -212,14 +209,12 @@ export default function AgentVersionHistory() {
       });
       if (ok && selectedId === pending.versionId) setSelectedId('');
     } else if (pending.kind === 'restore') {
-      const ok = await enqueueDraftSave(async () => {
-        const applied = await applyVersion({
+      const ok = await queueCanvasRestore(canvasId, agent?.dsl, () =>
+        applyVersion({
           canvasId,
           versionId: pending.versionId,
-        });
-        if (applied) noteCanvasDraftRestored(canvasId);
-        return applied;
-      });
+        }),
+      );
       if (ok) {
         navigateToAgent(
           canvasId,
@@ -236,6 +231,7 @@ export default function AgentVersionHistory() {
     applyVersion,
     navigateToAgent,
     isPipeline,
+    agent?.dsl,
   ]);
 
   // Keep the current selection across list refreshes; only fall back to the

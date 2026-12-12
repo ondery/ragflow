@@ -16,6 +16,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
 import { collectCanvasIssues } from '../utils/canvas-checklist';
+import {
+  beginDraftSave,
+  endDraftSave,
+  graphBelongsToCanvas,
+  isCanvasRestoring,
+  overlayDraftFields,
+} from './draft-session';
 import { useBuildDslData } from './use-build-dsl';
 
 let draftSaveQueue: Promise<unknown> = Promise.resolve();
@@ -27,6 +34,16 @@ export function enqueueDraftSave<T>(run: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return task;
+}
+
+export function enqueueCanvasDraft<T>(
+  canvasId: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  beginDraftSave(canvasId);
+  return enqueueDraftSave(run).finally(() => {
+    endDraftSave(canvasId);
+  });
 }
 
 export const useSaveGraph = (
@@ -55,50 +72,71 @@ export const useSaveGraph = (
       alias?: string,
     ) => {
       if (!id || !canEdit) {
-        return undefined;
+        return Promise.resolve(undefined);
       }
-      let params: Record<string, any>;
-      try {
-        // Build the payload for this canvas now. The shared queue may run
-        // after the route has loaded another graph.
-        params = {
-          id,
-          title: data.title,
-          dsl: buildDslData(currentNodes, otherParam),
-        };
-      } catch (error) {
+      const report = (error: unknown) => {
         message.error(
           error instanceof Error && error.message
             ? error.message
             : i18n.t('message.requestError'),
         );
-        return undefined;
+      };
+      const extra: {
+        release?: string;
+        autosave?: boolean;
+        alias?: string;
+      } = {};
+      if (release) extra.release = 'true';
+      // autosave refreshes the live draft and never mints a version.
+      if (autosave) extra.autosave = true;
+      if (alias) extra.alias = alias;
+
+      const persist = (dsl: ReturnType<typeof buildDslData>) =>
+        enqueueCanvasDraft(id, async () => {
+          try {
+            return await saveAgent({
+              id,
+              title: data.title,
+              dsl: overlayDraftFields(id, dsl),
+              ...extra,
+            });
+          } catch (error) {
+            report(error);
+            return undefined;
+          }
+        });
+
+      // A restore is already queued. Snapshotting now would capture the
+      // pre-restore graph and overwrite the version when this write runs.
+      if (isCanvasRestoring(id)) {
+        return enqueueCanvasDraft(id, async () => {
+          if (!graphBelongsToCanvas(id)) return undefined;
+          try {
+            return await saveAgent({
+              id,
+              title: data.title,
+              dsl: overlayDraftFields(id, buildDslData()),
+              ...extra,
+            });
+          } catch (error) {
+            report(error);
+            return undefined;
+          }
+        });
       }
-      if (release) {
-        params.release = 'true';
+
+      // The store may already belong to another canvas (image decode finished
+      // after navigation). Do not write that graph onto this id.
+      if (!graphBelongsToCanvas(id)) {
+        return Promise.resolve(undefined);
       }
-      // Both the debounced auto-save and the explicit Save button pass
-      // autosave:true so the backend refreshes only the live draft and never
-      // mints a new version. Only publishing (release) writes a version row,
-      // optionally carrying an alias into user_canvas_version.
-      if (autosave) {
-        params.autosave = true;
+
+      try {
+        return persist(buildDslData(currentNodes, otherParam));
+      } catch (error) {
+        report(error);
+        return Promise.resolve(undefined);
       }
-      if (alias) {
-        params.alias = alias;
-      }
-      return enqueueDraftSave(async () => {
-        try {
-          return await saveAgent(params);
-        } catch (error) {
-          message.error(
-            error instanceof Error && error.message
-              ? error.message
-              : i18n.t('message.requestError'),
-          );
-          return undefined;
-        }
-      });
     },
     [id, data.title, buildDslData, saveAgent, canEdit],
   );
