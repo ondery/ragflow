@@ -37,6 +37,8 @@ export type FlowAnalysis = {
   merges: Set<string>;
   /** Shallowest switch first, so an outer branch is claimed before an inner one. */
   switches: string[];
+  /** Distinct measured output order for every switch, even when it owns no lane. */
+  outputOrder: Map<string, string[]>;
 };
 
 function measuredSourceRank(
@@ -133,9 +135,9 @@ export function analyzeFlow(
   const branchOf = new Map<string, { switchId: string; index: number }>();
   const merges = new Set<string>();
   const byId = new Map(nodes.map((node) => [node.id, node]));
-
-  for (const switchId of switches) {
-    const outs = [...(outgoing.get(switchId) ?? [])].sort((a, b) => {
+  const outputOrder = new Map<string, string[]>();
+  const byHandleOrder = (switchId: string) =>
+    [...(outgoing.get(switchId) ?? [])].sort((a, b) => {
       const rank =
         handleRank(byId.get(switchId), a.sourceHandle) -
         handleRank(byId.get(switchId), b.sourceHandle);
@@ -145,8 +147,52 @@ export function analyzeFlow(
         (byId.get(b.target)?.position.y ?? 0)
       );
     });
+
+  for (const switchId of switches) {
+    outputOrder.set(
+      switchId,
+      byHandleOrder(switchId).map((edge) => edge.target),
+    );
+  }
+
+  for (const switchId of switches) {
+    const outs = byHandleOrder(switchId);
     outs.forEach((edge, index) => {
       if (edge.target === switchId || branchOf.has(edge.target)) return;
+      const claimsSharedTarget = (other: string) => {
+        if ((depth.get(other) ?? 0) <= (depth.get(switchId) ?? 0)) {
+          return false;
+        }
+        const otherOuts = byHandleOrder(other);
+        const ownIndex = otherOuts.findIndex(
+          (candidate) => candidate.target === edge.target,
+        );
+        if (ownIndex < 0) return false;
+        const shared = incoming.get(edge.target) ?? [];
+        if (shared.length < 2) return false;
+        const fromThis = shared.some(
+          (pred) =>
+            pred.source === switchId && pred.sourceHandle === edge.sourceHandle,
+        );
+        const fromOther = shared.some(
+          (pred) =>
+            pred.source === other &&
+            pred.sourceHandle === otherOuts[ownIndex].sourceHandle,
+        );
+        return fromThis && fromOther;
+      };
+      const laterDeeper = switches.some(
+        (other) =>
+          other !== switchId &&
+          claimsSharedTarget(other) &&
+          !byHandleOrder(other).some(
+            (candidate) =>
+              candidate.target !== edge.target &&
+              candidate.target !== switchId &&
+              !branchOf.has(candidate.target),
+          ),
+      );
+      if (laterDeeper) return;
       branchOf.set(edge.target, { switchId, index });
       const queue = [edge.target];
       const seen = new Set<string>();
@@ -174,7 +220,24 @@ export function analyzeFlow(
     });
   }
 
-  return { depth, branchOf, merges, switches };
+  return { depth, branchOf, merges, switches, outputOrder };
+}
+
+function branchPath(
+  id: string,
+  analysis: FlowAnalysis,
+): Array<{ switchId: string; index: number }> {
+  const path: Array<{ switchId: string; index: number }> = [];
+  let current = id;
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const branch = analysis.branchOf.get(current);
+    if (!branch) break;
+    path.push(branch);
+    current = branch.switchId;
+  }
+  return path;
 }
 
 /** Stable left-to-right order: depth, then branch index, then the user's Y. */
@@ -182,14 +245,102 @@ export function modelOrder(
   nodes: NodeLike[],
   analysis: FlowAnalysis,
 ): string[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const sortedByOutput = (switchId: string): string[] => {
+    const recorded = analysis.outputOrder.get(switchId);
+    if (recorded) return recorded;
+    return switchId ? [] : [];
+  };
+  const outputRankIn = (viewer: string, target: string): number | undefined => {
+    const inside = branchPath(viewer, analysis).some(
+      (entry) => entry.switchId === target,
+    );
+    const viewerBranch = analysis.branchOf.get(viewer);
+    const insideViewer =
+      viewerBranch?.switchId === target ||
+      branchPath(viewerBranch?.switchId ?? '', analysis).some(
+        (entry) => entry.switchId === target,
+      );
+    if (!inside && !insideViewer) return undefined;
+    const order = sortedByOutput(target);
+    const rank = order.indexOf(viewer);
+    return rank >= 0 ? rank : undefined;
+  };
+  const innerKey = (id: string, sharedSwitch?: string): number[] => {
+    const path = branchPath(id, analysis);
+    const deeper = path.filter((entry) => entry.switchId !== sharedSwitch);
+    for (const entry of deeper) {
+      const order = sortedByOutput(entry.switchId);
+      const direct = order.indexOf(id);
+      if (direct >= 0) return [direct];
+      const rank = outputRankIn(id, entry.switchId);
+      if (rank !== undefined) return [rank];
+    }
+    if (sharedSwitch) {
+      const rank = outputRankIn(id, sharedSwitch);
+      if (rank !== undefined) return [rank];
+    }
+    for (const entry of path) {
+      const rank = outputRankIn(id, entry.switchId);
+      if (rank !== undefined) return [rank];
+      const order = sortedByOutput(entry.switchId);
+      const direct = order.indexOf(id);
+      if (direct >= 0) return [direct];
+    }
+    return [];
+  };
   return [...nodes]
     .sort((a, b) => {
       const depthDelta =
         (analysis.depth.get(a.id) ?? 0) - (analysis.depth.get(b.id) ?? 0);
       if (depthDelta !== 0) return depthDelta;
-      const branchA = analysis.branchOf.get(a.id)?.index ?? -1;
-      const branchB = analysis.branchOf.get(b.id)?.index ?? -1;
-      if (branchA !== branchB) return branchA - branchB;
+      const branchA = analysis.branchOf.get(a.id);
+      const branchB = analysis.branchOf.get(b.id);
+      if (branchA && branchB && branchA.switchId === branchB.switchId) {
+        const orderA = sortedByOutput(branchA.switchId);
+        const orderB = sortedByOutput(branchB.switchId);
+        const rankA = orderA.indexOf(a.id);
+        const rankB = orderB.indexOf(b.id);
+        if (rankA >= 0 && rankB >= 0 && rankA !== rankB) {
+          return rankA - rankB;
+        }
+        const ka = innerKey(a.id, branchA.switchId);
+        const kb = innerKey(b.id, branchB.switchId);
+        const width = Math.max(ka.length, kb.length);
+        for (let i = 0; i < width; i += 1) {
+          const va = ka[i];
+          const vb = kb[i];
+          if (va === undefined) return 1;
+          if (vb === undefined) return -1;
+          if (va !== vb) return va - vb;
+        }
+        if (branchA.index !== branchB.index) {
+          return branchA.index - branchB.index;
+        }
+      } else if (branchA && branchB && branchA.switchId !== branchB.switchId) {
+        const shared = branchPath(a.id, analysis).find((entry) =>
+          branchPath(b.id, analysis).some(
+            (other) => other.switchId === entry.switchId,
+          ),
+        );
+        if (shared) {
+          const ka = innerKey(a.id, shared.switchId);
+          const kb = innerKey(b.id, shared.switchId);
+          if (ka.length > 0 && kb.length > 0 && ka[0] !== kb[0]) {
+            return ka[0] - kb[0];
+          }
+        }
+        const da = analysis.depth.get(branchA.switchId) ?? 0;
+        const db = analysis.depth.get(branchB.switchId) ?? 0;
+        if (da !== db) return db - da;
+        const ya = byId.get(branchA.switchId)?.position.y ?? 0;
+        const yb = byId.get(branchB.switchId)?.position.y ?? 0;
+        if (ya !== yb) return ya - yb;
+      } else if (branchA && !branchB) {
+        return -1;
+      } else if (!branchA && branchB) {
+        return 1;
+      }
       if (a.position.y !== b.position.y) return a.position.y - b.position.y;
       return a.id.localeCompare(b.id);
     })

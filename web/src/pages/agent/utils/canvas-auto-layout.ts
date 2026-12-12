@@ -595,6 +595,25 @@ function containInFrame(
   return shifted;
 }
 
+function overlapsBox(a: Box, b: Box): boolean {
+  return (
+    a.x < b.x + b.width - 0.5 &&
+    b.x < a.x + a.width - 0.5 &&
+    a.y < b.y + b.height - 0.5 &&
+    b.y < a.y + a.height - 0.5
+  );
+}
+
+/** True when a proposed box would cover a card that is staying put. */
+function hitsStationary(boxes: Map<string, Box>, stationary: Box[]): boolean {
+  for (const box of boxes.values()) {
+    for (const held of stationary) {
+      if (overlapsBox(box, held)) return true;
+    }
+  }
+  return false;
+}
+
 function anchorBoxes(
   placed: Map<string, Box>,
   originals: Map<string, Box>,
@@ -991,6 +1010,10 @@ export async function layoutCanvasNodes(input: {
         ? containInFrame(boxes, nodeSize(parent))
         : boxes;
       if (!contained) continue;
+      const stationary = flowChildren
+        .filter((node) => !scope.has(node.id))
+        .map((node) => boxFromPosition(node, nodeSize(node)));
+      if (hitsStationary(contained, stationary)) continue;
       boxes = contained;
     }
     for (const [id, box] of boxes) {

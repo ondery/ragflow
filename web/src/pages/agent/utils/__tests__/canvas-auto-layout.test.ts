@@ -7,7 +7,11 @@ import {
 } from '../canvas-auto-layout';
 import { buildElkLayoutOptions } from '../canvas-elk-layout';
 import { describeOrthogonalEdge, orthogonalLanes } from '../canvas-edge-route';
-import { measureLayoutQuality } from '../canvas-layout-analysis';
+import {
+  analyzeFlow,
+  measureLayoutQuality,
+  modelOrder,
+} from '../canvas-layout-analysis';
 
 const WIDTH = 200;
 const HEIGHT = 80;
@@ -565,6 +569,78 @@ describe('layoutCanvasNodes', () => {
       Math.abs(first.position.x - second.position.x) < WIDTH &&
       Math.abs(first.position.y - second.position.y) < HEIGHT;
     expect(overlaps).toBe(false);
+  });
+
+  it('keeps selected cards off an unselected sibling in the same frame', async () => {
+    const group = node('group', 0, 0, {
+      type: 'iterationNode',
+      width: 700,
+      height: 500,
+      measured: { width: 700, height: 500 },
+    });
+    const held = node('held', 180, 210, { parentId: 'group' });
+    const left = node('left', 180, 380, { parentId: 'group' });
+    const right = node('right', 520, 380, { parentId: 'group' });
+    const updates = await layoutCanvasNodes({
+      nodes: [group, held, left, right],
+      edges: [],
+      selectedNodeIds: ['left', 'right'],
+    });
+    const next = await placed([group, held, left, right], updates);
+    expect(next.find((item) => item.id === 'held')!.position).toEqual({
+      x: 180,
+      y: 210,
+    });
+    const boxOf = (id: string) => {
+      const item = next.find((found) => found.id === id)!;
+      return {
+        left: item.position.x - WIDTH / 2,
+        right: item.position.x + WIDTH / 2,
+        top: item.position.y,
+        bottom: item.position.y + HEIGHT,
+      };
+    };
+    const heldBox = boxOf('held');
+    for (const id of ['left', 'right']) {
+      const box = boxOf(id);
+      const overlaps =
+        box.left < heldBox.right &&
+        heldBox.left < box.right &&
+        box.top < heldBox.bottom &&
+        heldBox.top < box.bottom;
+      expect(overlaps).toBe(false);
+      if (updates.has(id)) {
+        expect(box.left).toBeGreaterThanOrEqual(-0.5);
+        expect(box.right).toBeLessThanOrEqual(700.5);
+        expect(box.top).toBeGreaterThanOrEqual(-0.5);
+        expect(box.bottom).toBeLessThanOrEqual(500.5);
+      }
+    }
+    expect(updates.has('held')).toBe(false);
+  });
+
+  it('preserves measured switch output order when an earlier fan-out claims the targets', () => {
+    const begin = node('begin', 0, 0);
+    const sw = node('sw', 300, 200, {
+      handles: [
+        { id: 'upper', type: 'source', y: 20 },
+        { id: 'lower', type: 'source', y: 60 },
+      ],
+    });
+    const upperCard = node('a', 640, 240);
+    const lowerCard = node('b', 640, 0);
+    const nodes = [begin, sw, upperCard, lowerCard];
+    const edges = [
+      edge('begin', 'sw'),
+      edge('begin', 'a'),
+      edge('begin', 'b'),
+      edge('sw', 'a', 'upper'),
+      edge('sw', 'b', 'lower'),
+    ];
+    const analysis = analyzeFlow(nodes, edges);
+    const order = modelOrder(nodes, analysis);
+    expect(order.indexOf('a')).toBeLessThan(order.indexOf('b'));
+    expect(analysis.outputOrder.get('sw')).toEqual(['a', 'b']);
   });
 
   it('leaves an unselected tool in place when its agent is part of a selection', async () => {
